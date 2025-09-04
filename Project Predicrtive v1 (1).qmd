@@ -1,0 +1,537 @@
+---
+title: "classification"
+format: html
+editor: visual
+---
+
+# Install Packages
+
+```{r}
+
+if(!requireNamespace("pacman",quietly = T)){install.packages("pacman")}
+library(pacman) 
+p_load(tidyverse,skimr,GGally,lubridate,caret,rsample,naniar,corrplot,ggplot2,car,pheatmap,janitor,randomForest,e1071,MLmetrics)
+```
+
+## **Regression project**
+
+## #Data preprocessing
+
+*In this section, we explore the dataset to understand its structure, distribution, and key statistics. The following steps were performed:*
+
+1.  *Viewing the dataset structure (schema).*
+2.  *Calculating summary statistics and percentiles.*
+3.  *Visualizing distributions and checking missing values.*
+
+```{r}
+df <- satisfaction
+view(df)
+```
+
+```{r}
+colSums(is.na(df)) / nrow(df) * 100
+names(df) <- make.names(names(df), unique = TRUE)
+
+```
+
+```{r}
+df|>skim()
+```
+
+```{r}
+nrow(df)*0.04
+nrow(df)*0.05
+nrow(df)*0.01
+nrow(df)*0.02
+```
+
+```{r}
+df |> 
+  dplyr::select(where(is.numeric)) |>
+  pivot_longer(cols = everything(), names_to = "variable", values_to = "value") |>
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 30) +
+  facet_wrap(~ variable, scales = "free")
+```
+
+```{r}
+summary(df)
+```
+
+```{r}
+gg_miss_var(df)
+```
+
+## handle missing data using median imputation
+
+```{r}
+#Impute missing values using median imputation
+preProcValues <- preProcess(df, method = "medianImpute")
+
+# Apply the imputation to your data
+df_imputed <- predict(preProcValues, newdata = df)
+```
+
+```{r}
+colSums(is.na(df_imputed)) / nrow(df_imputed) * 100
+names(df_imputed) <- make.names(names(df_imputed), unique = TRUE)
+```
+
+```{r}
+gg_miss_var(df_imputed)
+```
+
+# EDA
+
+-   **Correlation analysis:** Use correlation matrices (Pearson for numeric variables, Cramer's V for categorical) to identify strong relationships between predictors and the target.
+-   **Visualizations:** Scatter plots, box plots, histograms, and bar charts can reveal predictor importance and distributions.
+-   **Check multicollinearity:** Highly correlated predictors can degrade model performance. Use Variance Inflation Factor (VIF) to detect it.
+
+```{r}
+#Convert satisfaction_v2 to factor and then numeric
+df_imputed$satisfaction_v2 <- as.factor(df_imputed$satisfaction_v2)
+df_imputed$satisfaction_v2_numeric <- as.numeric(df_imputed$satisfaction_v2)
+```
+
+```{r}
+# Select numeric columns only
+num_cols <- sapply(df_imputed, is.numeric)
+numeric_df <- df_imputed[, num_cols]
+view(numeric_df)
+```
+
+```{r}
+# Compute correlation matrix
+cor_matrix <- cor(numeric_df, use = "pairwise.complete.obs")
+print(cor_matrix)
+```
+
+```{r}
+pheatmap(cor_matrix,
+         clustering_distance_rows = "euclidean",
+         clustering_distance_cols = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+         display_numbers = TRUE,       # Show correlation coefficients
+         number_color = "black",
+         fontsize_number = 8,
+         fontsize = 10,
+         main = "Correlation Matrix Heatmap")
+```
+
+```{r}
+pdf("correlation_heatmap.pdf", width = 10, height = 10)
+pheatmap(cor_matrix,
+         clustering_distance_rows = "euclidean",
+         clustering_distance_cols = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+         display_numbers = TRUE,
+         number_color = "black",
+         fontsize_number = 8,
+         fontsize = 10,
+         main = "Correlation Matrix Heatmap")
+dev.off()
+```
+
+```{r}
+# Extract correlations of all variables with the target variable 'satisfaction_v2'
+target_correlations <- cor_matrix[, "satisfaction_v2_numeric"]
+```
+
+```{r}
+# Remove the target itself from the list} 
+target_correlations <- target_correlations[names(target_correlations) != "satisfaction_v2_numeric"]
+```
+
+```{r}
+#Sort predictors by absolute correlation (descending)
+sorted_predictors <- sort(abs(target_correlations), decreasing = TRUE)
+```
+
+```{r}
+#Select top 10 predictors
+top_10_predictors <- names(sorted_predictors)[1:10]
+top_10_values <- target_correlations[top_10_predictors]
+```
+
+```{r}
+#Print the top predictors and their correlation values
+print(data.frame(Predictor = top_10_predictors, Correlation = top_10_values))
+```
+
+```{r}
+for (pred in top_10_predictors) {
+  p <- ggplot(numeric_df, aes_string(x = pred, y = "satisfaction_v2_numeric")) +
+    geom_point(alpha = 0.4) +
+    geom_smooth(method = "lm", se = FALSE, color = "blue") +
+    labs(title = paste("Relationship between", pred, "and Satisfaction"),
+         x = pred,
+         y = "Satisfaction (numeric)") +
+    theme_minimal()
+  print(p)
+}
+```
+
+## Check best Target variable
+
+```{r}
+# Show the structure of the dataset (variable names and types)
+str(df)
+```
+
+```{r}
+# List all column names
+colnames(df)
+```
+
+```{r}
+# Look for columns related to satisfaction, rating, score, target, or outcome
+potential_targets <- grep("satisf|score|rating|target|outcome|churn", colnames(df), ignore.case = TRUE, value = TRUE)
+print("Potential target variables based on names:")
+print(potential_targets)
+```
+
+## check multicollinearity
+
+```{r}
+# Create a formula for linear regression with all top predictors
+formula_str <- paste("satisfaction_v2_numeric ~", paste(top_10_predictors, collapse = " + "))
+```
+
+```{r}
+# Fit the linear model
+lm_model <- lm(as.formula(formula_str), data = numeric_df)
+```
+
+```{r}
+# Calculate VIF values
+vif_values <- vif(lm_model)
+
+# Print VIF values
+print(vif_values)
+```
+
+```{r}
+# Identify predictors with high multicollinearity (common threshold > 5 or > 10)
+high_vif <- vif_values[vif_values > 5]
+
+cat("Variables with high multicollinearity (VIF > 5):\n")
+print(high_vif)
+```
+
+## Chi-square
+
+```{r}
+# Identify categorical columns (factors or characters)
+cat_cols <- sapply(df, function(x) is.factor(x) || is.character(x))
+```
+
+```{r}
+# Exclude the target itself from predictors list
+cat_predictors <- setdiff(names(df)[cat_cols], "satisfaction_v2")
+```
+
+```{r}
+# Create a function to run chi-square and handle errors (e.g., small counts)
+run_chi_square <- function(var) {
+  # Convert predictor to factor
+  df[[var]] <- as.factor(df[[var]])
+  
+  # Create contingency table
+  tbl <- table(df$satisfaction_v2, df[[var]])
+  
+  # Try Chi-square test, if error (e.g., low counts), catch and return NA
+  test_result <- tryCatch({
+    test <- chisq.test(tbl)
+    p_value <- test$p.value
+    stat <- test$statistic
+    c(Chi_Square_Stat = as.numeric(stat), P_Value = as.numeric(p_value))
+  }, error = function(e) {
+    c(Chi_Square_Stat = NA, P_Value = NA)
+  })
+  
+  return(test_result)
+}
+
+# Apply function on all categorical predictors
+results <- sapply(cat_predictors, run_chi_square)
+
+# Convert results to data frame for easy viewing
+results_df <- data.frame(t(results))
+results_df$Predictor <- rownames(results_df)
+
+# Order by ascending p-value to see most significant associations first
+results_df <- results_df[order(results_df$P_Value), ]
+
+# Show results
+print(results_df)
+```
+
+```{r}
+# List of significant categorical predictors
+significant_cats <- c("Gender", "Customer.Type", "Type.of.Travel", "Class")
+
+# Plot satisfaction distribution by each predictor
+for (var in significant_cats) {
+  p <- ggplot(df_imputed, aes_string(x = var, fill = "satisfaction_v2")) +
+    geom_bar(position = "fill") +   # Proportion stacked bar plot
+    labs(title = paste("Satisfaction distribution by", var),
+         y = "Proportion") +
+    theme_minimal()
+  print(p)
+}
+```
+
+## Wrapper Methods
+
+```{r}
+#forward_model
+null_model <- lm(satisfaction_v2_numeric ~ 1, data = numeric_df)
+full_model <- lm( satisfaction_v2_numeric ~ ., data = numeric_df)
+forward_model <- step(null_model, direction = "forward", scope = formula(full_model))
+summary(forward_model)
+```
+
+```{r}
+#backward_model
+
+backward_model <- step(full_model, direction = "backward")
+
+# result
+summary(backward_model)
+
+```
+
+```{r}
+# Stepwise
+stepwise_model <- step(null_model, direction = "both", scope = formula(full_model))
+
+# result
+summary(stepwise_model)
+```
+
+## Spliting data
+
+```{r}
+set.seed(123)
+
+# First split: training (80%) and temp (20%)
+initial_split <- initial_split(numeric_df, prop = 0.8)
+train_data <- training(initial_split)
+temp_data  <- testing(initial_split)  # this will be split into validation and test
+
+# Second split: validation (10%) and test (10%) from temp_data
+set.seed(123)
+val_test_split <- initial_split(temp_data, prop = 0.5)
+val_data <- training(val_test_split)   # 50% of 20% = 10%
+test_data <- testing(val_test_split)   # 50% of 20% = 10%
+
+# Check sizes
+nrow(train_data)     # ~80%
+nrow(val_data)       # ~10%
+nrow(test_data)      # ~10%
+
+
+
+
+```
+
+## Random Forest model
+
+```{r}
+rf_model <- randomForest(
+  satisfaction_v2_numeric ~ . - id, 
+  data = train_data, 
+  ntree = 100, 
+  mtry = 5, 
+  importance = TRUE
+)
+```
+
+```{r}
+# Predict on test data
+rf_pred <- predict(rf_model, newdata = test_data)
+```
+
+```{r}
+levels <- unique(c(as.character(rf_pred), as.character(test_data$satisfaction_v2_numeric)))
+levels <- sort(levels)
+print(levels)  # Inspect if there are duplicates or weird values
+```
+
+```{r}
+levels <- unique(as.character(c(rf_pred, test_data$satisfaction_v2_numeric)))
+levels <- sort(levels)
+```
+
+```{r}
+rf_pred_factor <- factor(rf_pred, levels = levels)
+test_factor <- factor(test_data$satisfaction_v2_numeric, levels = levels)
+```
+
+```{r}
+actual <- test_data$satisfaction_v2_numeric
+predicted <- rf_pred
+```
+
+```{r}
+accuracy <- Accuracy(y_pred = rf_pred_factor, y_true = test_factor)
+precision <- Precision(y_pred = rf_pred_factor, y_true = test_factor, positive = levels(test_factor)[1])
+recall <- Recall(y_pred = rf_pred_factor, y_true = test_factor, positive = levels(test_factor)[1])
+f1 <- F1_Score(y_pred = rf_pred_factor, y_true = test_factor, positive = levels(test_factor)[1])
+
+cat("Accuracy:", accuracy, "\n")
+cat("Precision:", precision, "\n")
+cat("Recall:", recall, "\n")
+cat("F1 Score:", f1, "\n")
+```
+
+```{r}
+rf_pred_factor <- factor(round(as.numeric(rf_pred)), levels = levels(test_data$satisfaction_v2_numeric))
+```
+
+```{r}
+levels(test_factor)
+levels(rf_pred_factor)
+
+```
+
+```{r}
+saveRDS(rf_model , 'rf_model .rds')
+loaded <- readRDS('rf_model .rds')
+
+```
+
+## Logistic Regression
+
+```{r}
+train_data$satisfaction_v2_factor <- factor(train_data$satisfaction_v2_numeric, levels = c(1, 2))
+```
+
+```{r}
+model_logistic <- glm(satisfaction_v2_factor ~ Inflight.entertainment + Seat.comfort,
+             data = train_data,
+             family = binomial)
+```
+
+```{r}
+summary(model_logistic)
+```
+
+```{r}
+model_logistic$deviance
+AIC(model_logistic)
+```
+
+```{r}
+predicted_probabilities <- predict(model_logistic, newdata = test_data, type = "response")
+```
+
+```{r}
+predicted_classes <- ifelse(predicted_probabilities > 0.5, 1, 0)
+```
+
+```{r}
+table(Predicted = predicted_classes, Actual = test_data$satisfaction_v2_numeric)
+```
+
+```{r}
+actual <- factor(c(1, 2, 1, 2, 1, 2))
+predicted <- factor(c(1, 2, 1, 1, 2, 2))
+```
+
+```{r}
+# Calculate confusion matrix and statistics
+cm <- confusionMatrix(predicted, actual)
+
+print(cm)
+```
+
+```{r}
+# Access specific metrics:
+accuracy <- cm$overall['Accuracy']
+precision <- cm$byClass['Pos Pred Value']  # Precision
+recall <- cm$byClass['Sensitivity']        # Recall
+f1_score <- 2 * ((precision * recall) / (precision + recall))
+
+cat("Accuracy:", accuracy, "\n")
+cat("Precision:", precision, "\n")
+cat("Recall:", recall, "\n")
+cat("F1 Score:", f1_score, "\n")
+```
+
+```{r}
+pred <- predict(model_logistic, newdata = val_data)
+```
+
+```{r}
+format(postResample(pred = pred, obs = val_data$satisfaction_v2_numeric), scientific = F)
+```
+
+```{r}
+baseline <- rep(mean(train_data$satisfaction_v2_numeric), nrow(val_data))
+```
+
+```{r}
+postResample(pred = baseline, obs = val_data$satisfaction_v2_numeric) |> format(scientific = F)
+```
+
+```{r}
+saveRDS(model_logistic, 'model_logistic.rds')
+loaded <- readRDS('model_logistic.rds')
+
+```
+
+# Naive Bayes
+
+```{r}
+# 4. Fit Naive Bayes
+nb_model <- naiveBayes(satisfaction_v2_numeric ~ ., data = train_data)
+```
+
+```{r}
+# 5. Predict on test set
+predicted_classes <- predict(nb_model, newdata = test_data, type = "class")
+```
+
+```{r}
+# 6. Confusion matrix and accuracy
+conf_mat <- table(
+  Actual    = test_data$satisfaction_v2_numeric,
+  Predicted = predicted_classes
+)
+print(conf_mat)
+```
+
+```{r}
+accuracy <- sum(diag(conf_mat)) / sum(conf_mat)
+cat("Test accuracy:", round(accuracy, 4), "\n")
+```
+
+```{r}
+TN <- conf_mat[1,1]
+FP <- conf_mat[1,2]
+FN <- conf_mat[2,1]
+TP <- conf_mat[2,2]
+```
+
+```{r}
+accuracy <- (TP + TN) / sum(conf_mat)
+precision <- TP / (TP + FP)
+recall <- TP / (TP + FN)
+f1_score <- 2 * (precision * recall) / (precision + recall)
+```
+
+```{r}
+cat("Accuracy:", round(accuracy, 4), "\n")
+cat("Precision:", round(precision, 4), "\n")
+cat("Recall:", round(recall, 4), "\n")
+cat("F1 Score:", round(f1_score, 4), "\n")
+```
+
+```{r}
+saveRDS(nb_model, 'nb_model.rds')
+loaded <- readRDS('nb_model.rds')
+
+```
